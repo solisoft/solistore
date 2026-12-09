@@ -184,12 +184,41 @@ impl Drop for Entry {
         // ...then freed once no reader that could have loaded it is left
         // in its guard.
         let retired = Retired(self.lent);
-        crossbeam_epoch::pin().defer(move || {
+        let guard = crossbeam_epoch::pin();
+        guard.defer(move || {
             // SAFETY: the slot no longer leads here, and the epoch runs
             // this after every guard that was held when it was cleared.
             unsafe { retired.free() }
         });
+        // ...and collected now and then by this thread. Left to crossbeam,
+        // collection runs on one *outermost* pin in 128 and frees a few
+        // bags; an eviction happens under the guard of the read that
+        // caused it (a `multi_get` holds one for its whole batch), so that
+        // was once per 128 batches while each batch evicted a block per
+        // miss: the evicted blocks stayed allocated, the process grew by
+        // what it read through a cache smaller than the data.
+        if note_eviction() {
+            guard.flush();
+        }
     }
+}
+
+/// Evictions between two flushes of a thread's deferred frees: half a
+/// crossbeam bag, so the frees reach the global queue in batches, and a
+/// collection (bounded, a few bags) runs about as often as bags are made.
+const EVICTIONS_PER_FLUSH: u32 = 32;
+
+/// Counts this thread's evictions; true on every
+/// [`EVICTIONS_PER_FLUSH`]-th.
+fn note_eviction() -> bool {
+    thread_local! {
+        static EVICTED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    }
+    EVICTED.with(|n| {
+        let next = n.get().wrapping_add(1);
+        n.set(next);
+        next.is_multiple_of(EVICTIONS_PER_FLUSH)
+    })
 }
 
 /// A block as the cache proper holds it and hands it out (a clone of the
