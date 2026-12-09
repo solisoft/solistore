@@ -106,11 +106,17 @@ fn read_all(db: &Db, stride: usize) {
 const PASS: isize = (DOCS * 1024) as isize;
 
 /// What the passes after the first may add to what the first left. On Linux
-/// it is a few MB; on macOS live memory wanders by ±15 MB between passes
-/// (68 MB after the first, then 59 to 82), as the system allocator and the
-/// background threads come and go. Two passes' worth tolerates that noise
-/// and still fails the slope of a leak, three times higher.
+/// it is a few MB; on macOS and Windows live memory jumps between passes as
+/// the background threads come and go (Windows: 46 MB after the first, then
+/// 107, 76, 94, 67, 112, 136), so it is the lowest of the last three passes
+/// that is compared: a jump comes back down, a leak never does (without the
+/// fix, +1.5 GB by then).
 const SLACK: isize = 2 * PASS;
+
+/// The lowest of the last three readings, less the first.
+fn grown(after_first: isize, after: &[isize]) -> isize {
+    after[after.len() - 3..].iter().min().unwrap() - after_first
+}
 
 #[test]
 fn reads_through_a_small_cache_free_what_they_evict() {
@@ -122,11 +128,11 @@ fn reads_through_a_small_cache_free_what_they_evict() {
         read_all(&db, 7 + pass * 2);
         after.push(live());
     }
-    let grown = after.last().unwrap() - after_first;
+    let grown = grown(after_first, &after);
     assert!(
         grown < SLACK,
         "six more passes over {} MB through a {} MB cache kept {} MB more \
-         (live after the first pass {} MB, then {:?} MB)",
+         at their lowest (live after the first pass {} MB, then {:?} MB)",
         DOCS >> 10,
         CACHE >> 20,
         grown >> 20,
@@ -157,11 +163,11 @@ fn concurrent_reads_through_a_small_cache_free_what_they_evict() {
     // Four readers each hold a guard for their batch, so the epoch trails
     // them and some evicted blocks are always waiting: a plateau of a few
     // batches' worth, not a slope (it was +380 MB a round, +1.5 GB in all).
-    let grown = after.last().unwrap() - after_first;
+    let grown = grown(after_first, &after);
     assert!(
         grown < SLACK,
-        "four more rounds of four readers kept {} MB more (live after the \
-         first {} MB, then {:?} MB)",
+        "four more rounds of four readers kept {} MB more at their lowest \
+         (live after the first {} MB, then {:?} MB)",
         grown >> 20,
         after_first >> 20,
         after.iter().map(|b| b >> 20).collect::<Vec<_>>()
