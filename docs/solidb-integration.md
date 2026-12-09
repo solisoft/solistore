@@ -354,3 +354,19 @@ is 0.4.2 (0.4.1 was never published).
   waiting shared nothing (455 a second whatever the clients). It now
   writes unsynced under the lock and syncs outside it: 3,482 a second
   from 32 clients, against 3,552 for a collection without a counter.
+
+Then (2026-12-09), for SoliDB's memory: a local server reading a 42 GB
+directory through its 128 MB cache grew to 17 GB of memory and 31 GB of
+swap within minutes and was OOM-killed again and again. The release is
+0.4.3: nothing public changed.
+
+- A block the cache evicts is freed. The free goes through the epoch (a
+  reader may still hold the block from its slot), and crossbeam collected
+  deferred frees on one outermost pin in 128, a few bags at a time; an
+  eviction happens under the guard of the read that caused it, and a
+  `multi_get` holds one for its whole batch, so collection came about once
+  per 128 batches while each batch evicted a block per miss. Each thread
+  now flushes its deferred frees every 32 evictions, which also collects.
+  20 MB read six times through a 1 MB cache kept 1.8 GB, now nothing
+  (`tests/block_cache_memory.rs`). In SoliDB, five passes over 180,000
+  documents of ~1 KB went from 664 -> 3,693 MB to a flat 330-350 MB.
