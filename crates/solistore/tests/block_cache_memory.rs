@@ -101,10 +101,16 @@ fn read_all(db: &Db, stride: usize) {
     }
 }
 
-/// What the passes after the first may add to what the first left: the
-/// cache's own churn and allocator noise, far below the ~20 MB a pass
-/// reads.
-const SLACK: isize = 4 << 20;
+/// What one pass reads: what each pass kept when evicted blocks were never
+/// freed (six passes, +117 MB).
+const PASS: isize = (DOCS * 1024) as isize;
+
+/// What the passes after the first may add to what the first left. On Linux
+/// it is a few MB; on macOS live memory wanders by ±15 MB between passes
+/// (68 MB after the first, then 59 to 82), as the system allocator and the
+/// background threads come and go. Two passes' worth tolerates that noise
+/// and still fails the slope of a leak, three times higher.
+const SLACK: isize = 2 * PASS;
 
 #[test]
 fn reads_through_a_small_cache_free_what_they_evict() {
@@ -150,10 +156,10 @@ fn concurrent_reads_through_a_small_cache_free_what_they_evict() {
     }
     // Four readers each hold a guard for their batch, so the epoch trails
     // them and some evicted blocks are always waiting: a plateau of a few
-    // batches' worth, not a slope (it was +380 MB a round).
+    // batches' worth, not a slope (it was +380 MB a round, +1.5 GB in all).
     let grown = after.last().unwrap() - after_first;
     assert!(
-        grown < 8 * SLACK,
+        grown < SLACK,
         "four more rounds of four readers kept {} MB more (live after the \
          first {} MB, then {:?} MB)",
         grown >> 20,
